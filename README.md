@@ -163,7 +163,7 @@ No credentials are stored in the repository.
 ## Deployed URLs
 
 - **Frontend:** https://todo-frontend-abdhai.vercel.app
-- **Backend:** https://todo-backend-abdhai.vercel.app
-    - **API:** https://todo-backend-abdhai.vercel.app/api/todos
-    - **Health:** https://todo-backend-abdhai.vercel.app/actuator/health
+- **Backend:** https://todo-backend-abdhai-smoky.vercel.app
+    - **API:** https://todo-backend-abdhai-smoky.vercel.app/api/todos
+    - **Health:** https://todo-backend-abdhai-smoky.vercel.app/actuator/health
 
