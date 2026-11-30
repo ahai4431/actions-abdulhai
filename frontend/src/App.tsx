@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import './App.css'
-import.meta.env.VITE_API_URL
 
 type Todo = {
   id: string
