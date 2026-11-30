@@ -4,12 +4,12 @@ on:
     pull_request:
         branches: [main]
         paths:
-        - "backfend/**"
+        - "backend/**"
         - ".github/workflows/backend-cicd.yaml"
     push:
         branches: [main]
         paths:
-        - "frontend/**"
+        - "backend/**"
         - ".github/workflows/backend-cicd.yaml"
     workflow_dispatch:
 
