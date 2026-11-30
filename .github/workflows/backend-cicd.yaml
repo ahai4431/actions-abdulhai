@@ -1,0 +1,113 @@
+name: Backend-CICD
+
+on:
+    pull_request:
+        branches: [main]
+        paths:
+        - "backend/**"
+        - ".github/workflows/backend-cicd.yaml"
+    push:
+        branches: [main]
+        paths:
+        - "backend/**"
+        - ".github/workflows/backend-cicd.yaml"
+    workflow_dispatch:
+
+concurrency:
+    group: backend-cicd-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    backend-ci:
+        runs-on: ubuntu-latest
+
+        services:
+            postgres:
+                image: postgres:16
+                env:
+                    POSTGRES_DB: todo_app
+                    POSTGRES_USER: todo_app
+                    POSTGRES_PASSWORD: test_password
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U todo_app -d todo_app"
+                    --health-interval 10s
+                    --health-timeout 5s
+                    --health-retries 5
+
+        steps:
+            - name: checkout code
+              uses: actions/checkout@v6
+
+            - name: java setup
+              uses: actions/setup-java@v6
+              with:
+                distribution: temurin
+                java-version: '21'
+                cache: 'maven'
+                cache-dependency-path: backend/pom.xml
+            
+            - name: provide permissions
+              working-directory: backend
+              run: sed -i 's/\r$//' mvnw && chmod +x mvnw
+              
+            - name: test and verify code
+              working-directory: backend
+              env:
+                DB_HOST: localhost
+                DB_PORT: 5432  
+                DB_NAME: todo_app 
+                DB_USERNAME: todo_app
+                DB_PASSWORD: test_password
+              run: ./mvnw -B verify
+            
+    backend-docker:
+        needs: backend-ci
+        runs-on: ubuntu-latest
+        steps:
+        - name: checkout code
+          uses: actions/checkout@v6
+
+        - name: build image (validation only, no push)
+          uses: docker/build-push-action@v7
+          with:
+            context: ./backend
+            file: backend/Dockerfile
+            push: false
+            load: true
+            tags: todo-backend:ci
+
+
+
+    backend-cd:
+        needs: [backend-ci, backend-docker]
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        env:
+            VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+            VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+            VERCEL_PROJECT_ID: ${{ secrets.VERCEL_BACKEND_PROJECT_ID }}
+        steps:
+        - name: checkout code
+          uses: actions/checkout@v4
+
+        - name: node setup
+          uses: actions/setup-node@v4
+          with:
+            node-version: 22
+
+        - name: install vercel cli
+          run: npm install --global vercel@latest
+
+        - name: pull vercel environment
+          run: vercel pull --yes --environment=production --token=$VERCEL_TOKEN
+
+        - name: build project artifacts
+          run: vercel build --prod --token=$VERCEL_TOKEN
+
+        - name: deploy to vercel
+          run: vercel deploy --prebuilt --prod --token=$VERCEL_TOKEN
