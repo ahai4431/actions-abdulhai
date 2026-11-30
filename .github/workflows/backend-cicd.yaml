@@ -63,7 +63,7 @@ jobs:
                 DB_NAME: todo_app 
                 DB_USERNAME: todo_app
                 DB_PASSWORD: test_password
-              run: ./mvnw _B verify
+              run: ./mvnw -B verify
             
     backend-docker:
         needs: backend-ci
