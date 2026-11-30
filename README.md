@@ -1,69 +1,153 @@
-# Todo app
+# Todo App: Containerization and CI/CD with GitHub Actions
 
-React + TypeScript frontend, Spring Boot REST API, and PostgreSQL persistence. Create, edit, complete, search, filter, and delete tasks.
+## Application Overview
 
-## Layout
+A full-stack Todo application: create, edit, complete, search, filter and delete tasks.
 
-```text
-frontend/       React, TypeScript, Vite
-backend/        Spring Boot, Maven wrapper, JPA, validation, Flyway
-.env.example    Example database settings
+- **Frontend:** React, TypeScript, Vite (served by nginx in its container)
+- **Backend:** Spring Boot (Java 21), JPA, Flyway migrations, REST API
+- **Database:** PostgreSQL (container locally, Neon in production)
+- **Deployment:** Vercel (frontend and backend as two separate projects), deployed only through GitHub Actions using the Vercel CLI
+
+## Repository Structure
+
+```
+.
+├── .github/
+│   └── workflows/
+│       ├── frontend-cicd.yaml    # frontend pipeline
+│       └── backend-cicd.yaml     # backend pipeline
+├── frontend/
+│   ├── src/
+│   ├── Dockerfile
+│   ├── .dockerignore
+│   └── vercel.json
+├── backend/
+│   ├── src/
+│   ├── Dockerfile
+│   ├── .dockerignore
+│   └── vercel.json
+├── compose.yaml                  # frontend + backend + PostgreSQL
+├── .env.example                  # template for local environment variables
+└── README.md
 ```
 
-## Requirements
+## Docker Setup and Execution
 
-- Node.js 22.12+ and npm.
-- JDK 21+ on PATH.
-- A running PostgreSQL server and an existing database/user.
-- Maven is provided by the backend's Maven wrapper.
+### Prerequisites
 
-## Database
+- Docker with Docker Compose v2
 
-The backend defaults to `localhost:5433`, database `todo_app`, user `todo_app`. Set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, and `DB_PASSWORD` to use another server. Flyway creates the tables automatically when the backend starts.
+### Run the full stack locally
 
-The existing project-local PostgreSQL runtime and saved tasks remain in the ignored `.local/` directory. To start that database manually, run from the repository root:
-
-```powershell
-& '.\.local\postgres\pgsql\bin\pg_ctl.exe' start -D '.\.local\postgres-data' -l '.\.local\postgres.log' -o '-h localhost -p 5433' -w
+```bash
+cp .env.example .env        # then set DB_PASSWORD in .env
+docker compose up --build
 ```
 
-To stop it:
+| Service | URL |
+| --- | --- |
+| Frontend | http://localhost:5173 |
+| Backend | http://localhost:8080/api/todos |
+| Health | http://localhost:8080/actuator/health |
 
-```powershell
-& '.\.local\postgres\pgsql\bin\pg_ctl.exe' stop -D '.\.local\postgres-data' -m fast -w
+Database files live in the named volume `pgdata`, so data survives restarts.
+
+```bash
+docker compose down        # stop, keep database data
+docker compose down -v     # stop and delete database data
 ```
 
-Keep the existing `.env` and `.local/postgres-data` together. The password in `.env` belongs to that database; editing the file does not change the PostgreSQL role password.
+### Container notes
 
-## Run the backend
+- Both Dockerfiles are multi-stage. The backend runtime image runs as a non-root user.
+- The backend connects to PostgreSQL through environment variables, and waits for the database healthcheck before starting.
 
-In one PowerShell terminal:
+## CI/CD Pipeline Architecture
 
-```powershell
-cd 'C:\Users\muzam\Desktop\github\todo app\backend'
-$env:DB_HOST = 'localhost'
-$env:DB_PORT = '5433'
-$env:DB_NAME = 'todo_app'
-$env:DB_USERNAME = 'todo_app'
-$env:DB_PASSWORD = (Get-Content -LiteralPath '..\.env' | Where-Object { $_ -match '^DB_PASSWORD=' }) -replace '^DB_PASSWORD=', ''
-.\mvnw.cmd spring-boot:run
+Two independent workflows, one per application. Each one validates first and deploys last.
+
+```
+ PR to main / push to main / manual run
+                 |
+          +------+------+
+          |   CI job    |  install -> lint/test -> build
+          +------+------+
+                 |
+          +------+------+
+          | Docker job  |  build image (no push) + validate
+          +------+------+
+                 |   only on main, only if all above passed
+          +------+------+
+          |  Deploy job |  Vercel CLI -> Vercel project
+          +-------------+
 ```
 
-The password command reads the existing root `.env`; Spring Boot does not load that file automatically. If using your own PostgreSQL server, set `DB_PASSWORD` to that user's password instead and adjust the other connection settings.
+### Frontend pipeline (`frontend-cicd.yaml`)
 
-The API listens on **http://localhost:8080**. Health: **http://localhost:8080/actuator/health**.
+1. Set up Node.js 22 with npm cache
+2. `npm ci`
+3. `npm run lint`
+4. `npm test --if-present`
+5. `npm run build`
+6. Build the Docker image (not pushed), run it and check that nginx responds
+7. Deploy with `vercel pull`, `vercel build --prod`, `vercel deploy --prebuilt --prod`
 
-## Run the frontend
+### Backend pipeline (`backend-cicd.yaml`)
 
-In another PowerShell terminal:
+1. Set up Java 21 with Maven cache
+2. Resolve dependencies and run tests against a PostgreSQL service container
+3. Package the Spring Boot application
+4. Build the Docker image (not pushed) to validate it
+5. Deploy to the backend Vercel project (Container runtime) with the Vercel CLI
 
-```powershell
-cd 'C:\Users\muzam\Desktop\github\todo app\frontend'
-npm.cmd ci
-npm.cmd run dev
-```
+Automatic Git-based deployments are disabled in both `frontend/vercel.json` and `backend/vercel.json` (`"git": { "deploymentEnabled": false }`), so GitHub Actions is the only deployment path.
 
-Open **http://localhost:5173**. The browser calls `http://localhost:8080/api/todos` directly. The backend allows requests from `http://localhost:5173` through CORS. Use Ctrl+C in each terminal to stop the frontend and backend.
+## Workflow Triggers and Deployment Process
+
+| Event | Frontend pipeline | Backend pipeline |
+| --- | --- | --- |
+| Pull request to `main` | CI and Docker validation only | CI and Docker validation only |
+| Push / merge to `main` | CI, Docker validation, then deploy | CI, Docker validation, then deploy |
+| Manual (`workflow_dispatch`) | Runs; deploys only from `main` | Runs; deploys only from `main` |
+- **Path filtering:** the frontend workflow runs only for changes under `frontend/**` (or its own workflow file). The backend workflow runs only for `backend/**` (or its own workflow file).
+- **Gates:** the deploy job uses `needs:` on the CI and Docker jobs and an `if: github.ref == 'refs/heads/main'` condition, so a failed build or test never deploys and pull requests never deploy.
+- **Concurrency:** a concurrency group per workflow cancels superseded runs on the same ref.
+- **Caching:** npm cache (frontend) and Maven cache (backend) via the setup actions.
+
+## Required Environment Variables
+
+### Local Docker Compose (`.env`, git-ignored)
+
+| Variable | Purpose |
+| --- | --- |
+| `DB_HOST` | Database host (`db` inside Compose) |
+| `DB_PORT` | Database port (`5432`) |
+| `DB_NAME` | Database name |
+| `DB_USERNAME` | Database user |
+| `DB_PASSWORD` | Database password |
+| `SERVER_ADDRESS` | Backend bind address (`0.0.0.0`) |
+| `SERVER_PORT` | Backend port (`8080`) |
+
+### Vercel backend project (Production)
+
+| Variable | Purpose |
+| --- | --- |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD` | Neon PostgreSQL connection |
+| `SPRING_DATASOURCE_URL` | Full JDBC URL with `sslmode=require` (overrides the default URL) |
+| `SERVER_ADDRESS` | `0.0.0.0` |
+| `SERVER_PORT`, `PORT` | `8080` (non-root container cannot bind port 80) |
+
+### GitHub Actions secrets
+
+| Secret | Purpose |
+| --- | --- |
+| `VERCEL_TOKEN` | Vercel access token |
+| `VERCEL_ORG_ID` | Vercel team / account ID |
+| `VERCEL_FRONTEND_PROJECT_ID` | Frontend Vercel project ID |
+| `VERCEL_BACKEND_PROJECT_ID` | Backend Vercel project ID |
+
+No credentials are stored in the repository.
 
 ## API
 
@@ -76,31 +160,10 @@ Open **http://localhost:5173**. The browser calls `http://localhost:8080/api/tod
 | PATCH | `/api/todos/{id}/completion` | Change completion |
 | DELETE | `/api/todos/{id}` | Delete a task |
 
-Create/update body:
+## Deployed URLs
 
-```json
-{"title":"Learn Spring Boot","description":"Build one small feature","completed":false}
-```
+- **Frontend:** https://todo-frontend-abdhai.vercel.app
+- **Backend:** https://todo-backend-abdhai.vercel.app
+    - **API:** https://todo-backend-abdhai.vercel.app/api/todos
+    - **Health:** https://todo-backend-abdhai.vercel.app/actuator/health
 
-Completion body: `{"completed":true}`. Titles are required and limited to 160 characters; notes are optional and limited to 1000. IDs are UUIDs.
-
-## Verify
-
-With PostgreSQL running and the connection environment variables set in your backend terminal:
-
-```powershell
-.\mvnw.cmd verify
-```
-
-Integration tests use a separate `todo_test` schema and roll back task changes.
-
-From the frontend directory:
-
-```powershell
-npm.cmd run build
-npm.cmd run lint
-```
-
-Credentials, local database files, dependencies, and build output are excluded by `.gitignore`.
-
-For Docker Compose, override `DB_HOST` to the PostgreSQL service name (for example, `db`) and `DB_PORT` to `5432`. A separate backend container cannot reach the database container using `localhost`. Publish database port `5433:5432` to access it from your host at `localhost:5433`.
